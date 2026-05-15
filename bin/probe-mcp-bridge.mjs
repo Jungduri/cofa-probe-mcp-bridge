@@ -3,9 +3,9 @@
 const BASE_URL = env("PROBE_MCP_BASE_URL", "LITERACY_MCP_BASE_URL") ?? "http://localhost:3000";
 const ACCESS_ID = env("PROBE_MCP_ACCESS_ID", "LITERACY_MCP_ACCESS_ID");
 const SESSION_ID = env("PROBE_MCP_SESSION_ID", "LITERACY_MCP_SESSION_ID");
-const DEFAULT_TOOL = env("PROBE_MCP_TOOL", "LITERACY_MCP_TOOL") ?? "claude_desktop";
+const DEFAULT_TOOL = env("PROBE_MCP_TOOL", "LITERACY_MCP_TOOL") ?? "generic";
 const APP_VERSION = "probe-mcp-bridge/0.1.0";
-const TOOL_VALUES = new Set(["cursor", "claude_desktop", "cline"]);
+const TOOL_VALUES = new Set(["generic", "cursor", "claude_desktop", "cline"]);
 
 let buffer = Buffer.alloc(0);
 
