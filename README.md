@@ -30,6 +30,8 @@ The bridge uploads content to `/api/mcp/import`. It does not read the host app's
 full conversation database by itself; MCP hosts must call one of the import tools
 with the transcript or raw log content.
 
+`PROBE_MCP_BASE_URL` is required and must use HTTPS.
+
 `PROBE_MCP_TOOL` is optional. Leave it unset for the generic MCP host parser, or
 set it to `cursor`, `claude_desktop`, or `cline` only when uploading one of those
 app-specific raw log formats.

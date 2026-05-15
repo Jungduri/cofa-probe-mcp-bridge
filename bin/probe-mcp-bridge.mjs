@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-const BASE_URL = env("PROBE_MCP_BASE_URL", "LITERACY_MCP_BASE_URL") ?? "http://localhost:3000";
 const ACCESS_ID = env("PROBE_MCP_ACCESS_ID", "LITERACY_MCP_ACCESS_ID");
 const SESSION_ID = env("PROBE_MCP_SESSION_ID", "LITERACY_MCP_SESSION_ID");
 const DEFAULT_TOOL = env("PROBE_MCP_TOOL", "LITERACY_MCP_TOOL") ?? "generic";
@@ -238,7 +237,7 @@ function sourcePathHash(value, prefix) {
 }
 
 async function postJson(path, payload) {
-  const response = await fetch(`${BASE_URL}${path}`, {
+  const response = await fetch(new URL(path, baseUrl()), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -278,6 +277,26 @@ function write(message) {
 
 function env(primary, fallback) {
   return process.env[primary] ?? process.env[fallback];
+}
+
+function baseUrl() {
+  const value = env("PROBE_MCP_BASE_URL", "LITERACY_MCP_BASE_URL");
+  if (!value) {
+    throw new Error("PROBE_MCP_BASE_URL is required");
+  }
+
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("PROBE_MCP_BASE_URL must be a valid URL");
+  }
+
+  if (url.protocol !== "https:") {
+    throw new Error("PROBE_MCP_BASE_URL must use https");
+  }
+
+  return url;
 }
 
 function log(message) {
