@@ -7,6 +7,7 @@ const APP_VERSION = "probe-mcp-bridge/0.1.0";
 const TOOL_VALUES = new Set(["generic", "cursor", "claude_desktop", "cline"]);
 
 let buffer = Buffer.alloc(0);
+let framing = null;
 
 process.stdin.on("data", (chunk) => {
   buffer = Buffer.concat([buffer, chunk]);
@@ -23,30 +24,73 @@ process.on("uncaughtException", (error) => {
 
 function drain() {
   while (true) {
-    const headerEnd = buffer.indexOf("\r\n\r\n");
-    if (headerEnd === -1) return;
-
-    const header = buffer.slice(0, headerEnd).toString("utf8");
-    const match = /content-length:\s*(\d+)/i.exec(header);
-    if (!match) {
-      buffer = buffer.slice(headerEnd + 4);
-      continue;
+    if (framing === null) {
+      const detected = detectFraming(buffer);
+      if (detected === null) return;
+      framing = detected;
     }
 
-    const length = Number(match[1]);
-    const bodyStart = headerEnd + 4;
-    const bodyEnd = bodyStart + length;
-    if (buffer.length < bodyEnd) return;
-
-    const body = buffer.slice(bodyStart, bodyEnd).toString("utf8");
-    buffer = buffer.slice(bodyEnd);
-
-    try {
-      void handle(JSON.parse(body));
-    } catch (error) {
-      log(`invalid request: ${error instanceof Error ? error.message : error}`);
-    }
+    const consumed = framing === "lsp" ? drainLsp() : drainNdjson();
+    if (!consumed) return;
   }
+}
+
+function detectFraming(buf) {
+  let i = 0;
+  while (i < buf.length) {
+    const c = buf[i];
+    if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) break;
+    i += 1;
+  }
+  if (i >= buf.length) return null;
+  if (buf[i] === 0x7b) return "ndjson";
+  const head = buf.slice(i, Math.min(i + 16, buf.length)).toString("utf8").toLowerCase();
+  if (head.startsWith("content-length")) return "lsp";
+  if (head.length >= 16) return "ndjson";
+  return null;
+}
+
+function drainLsp() {
+  const headerEnd = buffer.indexOf("\r\n\r\n");
+  if (headerEnd === -1) return false;
+
+  const header = buffer.slice(0, headerEnd).toString("utf8");
+  const match = /content-length:\s*(\d+)/i.exec(header);
+  if (!match) {
+    buffer = buffer.slice(headerEnd + 4);
+    return true;
+  }
+
+  const length = Number(match[1]);
+  const bodyStart = headerEnd + 4;
+  const bodyEnd = bodyStart + length;
+  if (buffer.length < bodyEnd) return false;
+
+  const body = buffer.slice(bodyStart, bodyEnd).toString("utf8");
+  buffer = buffer.slice(bodyEnd);
+
+  try {
+    void handle(JSON.parse(body));
+  } catch (error) {
+    log(`invalid request: ${error instanceof Error ? error.message : error}`);
+  }
+  return true;
+}
+
+function drainNdjson() {
+  const newlineIdx = buffer.indexOf(0x0a);
+  if (newlineIdx === -1) return false;
+
+  const line = buffer.slice(0, newlineIdx).toString("utf8").trim();
+  buffer = buffer.slice(newlineIdx + 1);
+  if (line.length === 0) return true;
+
+  try {
+    void handle(JSON.parse(line));
+  } catch (error) {
+    log(`invalid request: ${error instanceof Error ? error.message : error}`);
+  }
+  return true;
 }
 
 async function handle(message) {
@@ -272,7 +316,11 @@ function respond(id, result) {
 
 function write(message) {
   const json = JSON.stringify(message);
-  process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
+  if (framing === "lsp") {
+    process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
+  } else {
+    process.stdout.write(json + "\n");
+  }
 }
 
 function env(primary, fallback) {
@@ -292,8 +340,9 @@ function baseUrl() {
     throw new Error("PROBE_MCP_BASE_URL must be a valid URL");
   }
 
-  if (url.protocol !== "https:") {
-    throw new Error("PROBE_MCP_BASE_URL must use https");
+  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocal)) {
+    throw new Error("PROBE_MCP_BASE_URL must use https (http allowed only for localhost)");
   }
 
   return url;
