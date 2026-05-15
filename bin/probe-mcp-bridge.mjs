@@ -3,7 +3,7 @@
 const ACCESS_ID = env("PROBE_MCP_ACCESS_ID", "LITERACY_MCP_ACCESS_ID");
 const SESSION_ID = env("PROBE_MCP_SESSION_ID", "LITERACY_MCP_SESSION_ID");
 const DEFAULT_TOOL = env("PROBE_MCP_TOOL", "LITERACY_MCP_TOOL") ?? "generic";
-const APP_VERSION = "probe-mcp-bridge/0.1.0";
+const APP_VERSION = "probe-mcp-bridge/0.1.1";
 const TOOL_VALUES = new Set(["generic", "cursor", "claude_desktop", "cline"]);
 
 let buffer = Buffer.alloc(0);
@@ -130,16 +130,45 @@ function toolDefinitions() {
       },
     },
     {
-      name: "probe_import_transcript",
+      name: "probe_import_messages",
       description:
-        "Import the current MCP client transcript into the current COFA Probe session.",
+        "Import AI conversation messages into the current COFA Probe session. Every message MUST include its original ISO-8601 timestamp; do not send plain text transcripts.",
       inputSchema: {
         type: "object",
         properties: {
-          transcript: {
-            type: "string",
+          messages: {
+            type: "array",
+            minItems: 1,
             description:
-              "Plain text transcript. Lines like 'user: ...' and 'assistant: ...' are parsed into chat events.",
+              "Ordered conversation messages. Include only messages that have an original timestamp.",
+            items: {
+              type: "object",
+              properties: {
+                role: {
+                  type: "string",
+                  enum: ["user", "assistant", "system", "tool"],
+                },
+                text: {
+                  type: "string",
+                  description: "Message text.",
+                },
+                timestamp: {
+                  type: "string",
+                  description:
+                    "Original message time as an ISO-8601 timestamp, for example 2026-05-15T05:46:05.000Z.",
+                },
+                modelId: {
+                  type: "string",
+                  description: "Optional model id for assistant messages.",
+                },
+              },
+              required: ["role", "text", "timestamp"],
+              additionalProperties: false,
+            },
+          },
+          externalThreadId: {
+            type: "string",
+            description: "Optional source conversation/thread id.",
           },
           sourcePathHash: {
             type: "string",
@@ -147,33 +176,7 @@ function toolDefinitions() {
           },
           tool: toolSchema("Optional tool override for this import."),
         },
-        required: ["transcript"],
-        additionalProperties: false,
-      },
-    },
-    {
-      name: "probe_import_raw",
-      description:
-        "Import a raw JSON, JSONL, or text log into the current COFA Probe session.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          content: {
-            type: "string",
-            description: "Raw log content to upload.",
-          },
-          contentType: {
-            type: "string",
-            enum: ["application/json", "application/x-ndjson", "text/plain"],
-            description: "MIME type for the raw content.",
-          },
-          sourcePathHash: {
-            type: "string",
-            description: "Optional source id/hash used for duplicate tracing.",
-          },
-          tool: toolSchema("Optional tool override for this import."),
-        },
-        required: ["content", "contentType"],
+        required: ["messages"],
         additionalProperties: false,
       },
     },
@@ -198,30 +201,16 @@ async function callTool(message) {
       return respondTool(message.id, JSON.stringify(data, null, 2));
     }
 
-    if (name === "probe_import_transcript") {
-      if (typeof args.transcript !== "string" || !args.transcript.trim()) {
-        throw new Error("transcript is required");
-      }
+    if (name === "probe_import_messages") {
+      const messages = normalizeMessages(args.messages);
       const data = await importRaw({
-        content: args.transcript,
-        contentType: "text/plain",
-        sourcePathHash: sourcePathHash(args.sourcePathHash, "transcript"),
-        tool: args.tool,
-      });
-      return respondTool(message.id, JSON.stringify(data, null, 2));
-    }
-
-    if (name === "probe_import_raw") {
-      if (typeof args.content !== "string" || !args.content.trim()) {
-        throw new Error("content is required");
-      }
-      if (typeof args.contentType !== "string" || !args.contentType.trim()) {
-        throw new Error("contentType is required");
-      }
-      const data = await importRaw({
-        content: args.content,
-        contentType: args.contentType,
-        sourcePathHash: sourcePathHash(args.sourcePathHash, "raw"),
+        content: JSON.stringify(await calibratedPayload({
+          externalThreadId: stringOrUndefined(args.externalThreadId),
+          messages,
+          tool: args.tool,
+        })),
+        contentType: "application/json",
+        sourcePathHash: sourcePathHash(args.sourcePathHash, "messages"),
         tool: args.tool,
       });
       return respondTool(message.id, JSON.stringify(data, null, 2));
@@ -247,6 +236,85 @@ async function importRaw(input) {
     },
   };
   return postJson("/api/mcp/import", payload);
+}
+
+async function calibratedPayload(input) {
+  const calibration = await calibrateClock(input.tool);
+  return {
+    externalThreadId: input.externalThreadId,
+    clockCalibration: calibration,
+    messages: input.messages.map((message) => ({
+      ...message,
+      originalTimestamp: message.timestamp,
+      timestamp: new Date(
+        Date.parse(message.timestamp) + calibration.estimatedOffsetMs,
+      ).toISOString(),
+    })),
+  };
+}
+
+async function calibrateClock(toolOverride) {
+  const clientStartedAtMs = Date.now();
+  const ping = await postJson("/api/mcp/ping", basePayload(toolOverride));
+  const clientFinishedAtMs = Date.now();
+  const serverCheckedAt = ping?.mcp?.checkedAt;
+  const serverCheckedAtMs = Date.parse(serverCheckedAt);
+  if (typeof serverCheckedAt !== "string" || Number.isNaN(serverCheckedAtMs)) {
+    throw new Error("probe_mcp_ping did not return a valid server checkedAt timestamp");
+  }
+
+  const roundTripMs = clientFinishedAtMs - clientStartedAtMs;
+  const clientMidpointMs = clientStartedAtMs + Math.floor(roundTripMs / 2);
+  return {
+    method: "ping-midpoint-v1",
+    clientStartedAt: new Date(clientStartedAtMs).toISOString(),
+    clientFinishedAt: new Date(clientFinishedAtMs).toISOString(),
+    clientMidpointAt: new Date(clientMidpointMs).toISOString(),
+    serverCheckedAt,
+    roundTripMs,
+    estimatedOffsetMs: serverCheckedAtMs - clientMidpointMs,
+  };
+}
+
+function normalizeMessages(value) {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error("messages must be a non-empty array");
+  }
+
+  return value.map((message, index) => {
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      throw new Error(`messages[${index}] must be an object`);
+    }
+    const role = normalizeRole(message.role, index);
+    const text = stringOrUndefined(message.text)?.trim();
+    if (!text) {
+      throw new Error(`messages[${index}].text is required`);
+    }
+    const timestamp = stringOrUndefined(message.timestamp);
+    if (!timestamp || Number.isNaN(Date.parse(timestamp))) {
+      throw new Error(`messages[${index}].timestamp must be a valid ISO-8601 timestamp`);
+    }
+    return {
+      role,
+      text,
+      timestamp: new Date(timestamp).toISOString(),
+      modelId: stringOrUndefined(message.modelId),
+    };
+  });
+}
+
+function normalizeRole(value, index) {
+  if (typeof value !== "string") {
+    throw new Error(`messages[${index}].role is required`);
+  }
+  if (["user", "assistant", "system", "tool"].includes(value)) {
+    return value;
+  }
+  throw new Error(`messages[${index}].role must be one of user, assistant, system, tool`);
+}
+
+function stringOrUndefined(value) {
+  return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 function basePayload(toolOverride) {

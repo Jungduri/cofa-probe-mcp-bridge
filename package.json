@@ -1,6 +1,6 @@
 {
   "name": "@cofa-probe/mcp-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "stdio MCP bridge that imports AI tool transcripts into COFA Probe.",
   "type": "module",
   "bin": {
