@@ -3,6 +3,10 @@
   "version": "0.1.1",
   "description": "stdio MCP bridge that imports AI tool transcripts into COFA Probe.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jungduri/cofa-probe-mcp-bridge.git"
+  },
   "bin": {
     "cofa-probe-mcp-bridge": "./bin/probe-mcp-bridge.mjs",
     "probe-mcp-bridge": "./bin/probe-mcp-bridge.mjs"
