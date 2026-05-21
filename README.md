@@ -77,6 +77,11 @@ Each message keeps `originalTimestamp` and sends `timestamp` after calibration.
 `PROBE_MCP_BASE_URL` is required and must use HTTPS. `http://localhost` is
 accepted only for local development.
 
+On macOS, the bridge loads certificates from the system and login keychains in
+addition to Node's bundled CA list. This lets managed company devices reuse
+their installed corporate root CA without adding certificate paths to the MCP
+host config. `PROBE_MCP_CA_CERTS` can point to a PEM bundle for local debugging.
+
 `PROBE_MCP_TOOL` is optional. Leave it unset for the generic MCP host parser, or
 set it to `cursor`, `claude_desktop`, or `cline` only when uploading one of those
 app-specific raw log formats.

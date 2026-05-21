@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { homedir } from "node:os";
+import tls from "node:tls";
+
 const ACCESS_ID = env("PROBE_MCP_ACCESS_ID", "LITERACY_MCP_ACCESS_ID");
 const SESSION_ID = env("PROBE_MCP_SESSION_ID", "LITERACY_MCP_SESSION_ID");
 const DEFAULT_TOOL = env("PROBE_MCP_TOOL", "LITERACY_MCP_TOOL") ?? "generic";
-const APP_VERSION = "probe-mcp-bridge/0.1.1";
+const APP_VERSION = "probe-mcp-bridge/0.1.2";
 const TOOL_VALUES = new Set(["generic", "cursor", "claude_desktop", "cline"]);
 
 let buffer = Buffer.alloc(0);
 let framing = null;
+let trustedCaCache = null;
 
 process.stdin.on("data", (chunk) => {
   buffer = Buffer.concat([buffer, chunk]);
@@ -106,7 +114,7 @@ async function handle(message) {
         capabilities: { tools: {} },
         serverInfo: {
           name: "cofa-probe-mcp-import",
-          version: "0.1.0",
+          version: "0.1.2",
         },
       });
     case "tools/list":
@@ -349,26 +357,123 @@ function sourcePathHash(value, prefix) {
 }
 
 async function postJson(path, payload) {
-  const response = await fetch(new URL(path, baseUrl()), {
+  const response = await requestJson(new URL(path, baseUrl()), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const text = await response.text();
+  const text = response.body;
   let data;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
     data = text;
   }
-  if (!response.ok) {
+  if (response.statusCode < 200 || response.statusCode >= 300) {
     throw new Error(
-      `HTTP ${response.status} ${response.statusText}: ${
+      `HTTP ${response.statusCode} ${response.statusMessage}: ${
         typeof data === "string" ? data : JSON.stringify(data)
       }`,
     );
   }
   return data;
+}
+
+function requestJson(url, input) {
+  return new Promise((resolve, reject) => {
+    const body = input.body ?? "";
+    const headers = {
+      ...input.headers,
+      "content-length": Buffer.byteLength(body),
+    };
+    const client = url.protocol === "http:" ? http : https;
+    const request = client.request(
+      url,
+      {
+        method: input.method,
+        headers,
+        ca: url.protocol === "https:" ? trustedCa() : undefined,
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          resolve({
+            statusCode: response.statusCode ?? 0,
+            statusMessage: response.statusMessage ?? "",
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+
+    request.setTimeout(30_000, () => {
+      request.destroy(new Error("request timed out"));
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+function trustedCa() {
+  if (trustedCaCache !== null) return trustedCaCache;
+
+  const certs = new Set(tls.rootCertificates);
+  for (const pem of extraCaBlocks()) {
+    certs.add(pem);
+  }
+  trustedCaCache = [...certs];
+  return trustedCaCache;
+}
+
+function extraCaBlocks() {
+  const blocks = [];
+  const explicitPath = env("PROBE_MCP_CA_CERTS", "NODE_EXTRA_CA_CERTS");
+  if (explicitPath) {
+    blocks.push(...readPemBlocks(explicitPath));
+  }
+  if (process.platform === "darwin") {
+    blocks.push(...macosKeychainCerts());
+  }
+  return blocks;
+}
+
+function readPemBlocks(path) {
+  try {
+    return splitPemCertificates(readFileSync(path, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function macosKeychainCerts() {
+  const keychains = [
+    "/System/Library/Keychains/SystemRootCertificates.keychain",
+    "/Library/Keychains/System.keychain",
+    `${homedir()}/Library/Keychains/login.keychain-db`,
+  ].filter((path) => existsSync(path));
+
+  if (keychains.length === 0) return [];
+
+  try {
+    const output = execFileSync(
+      "/usr/bin/security",
+      ["find-certificate", "-a", "-p", ...keychains],
+      {
+        encoding: "utf8",
+        maxBuffer: 20 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5_000,
+      },
+    );
+    return splitPemCertificates(output);
+  } catch {
+    return [];
+  }
+}
+
+function splitPemCertificates(value) {
+  return value.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
 }
 
 function respondTool(id, text, isError = false) {
